@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/9315e2e9-aaf4-4498-b45f-f91eb873c735
+
 # Dual-STM32 Distributed Servo Control & Live Telemetry
 
 Two-board distributed servo control system using `NUCLEO-F446RE` (Master) and `NUCLEO-F072RB` (Slave) over `USART1` (`115200 8N1`), with `50 Hz` SG90 PWM output and `USART2` ST-LINK VCP live telemetry (Termite).
