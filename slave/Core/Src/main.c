@@ -2,7 +2,7 @@
 /**
   ******************************************************************************
   * @file           : main.c
-  * @brief          : STM32F072RBT6 Slave - USART1 RX to PWM & USART2 Telemetry
+  * @brief          : SLAVE (STM32F072RB) - USART1 RX IT to 50 Hz PWM & USART2 Telemetry
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -11,9 +11,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "servo_proto.h"
 #include <stdio.h>
 #include <string.h>
-#include <stdlib.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -23,8 +23,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define SERVO_MIN_PULSE  500   // 0 Derece (500 us)
-#define SERVO_MAX_PULSE  2500  // 180 Derece (2500 us)
+#define LED_PULSE_MS  15U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -39,15 +38,8 @@ UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
-uint8_t rx_byte = 0;
-char rx_buffer[64];
-uint8_t rx_index = 0;
-
-volatile uint16_t target_pulse = 1500; // Varsayılan 90 derece (1500 us)
-volatile uint8_t new_data_flag = 0;
-
-char tx_termite[64];
-uint16_t servo_angle = 90;
+static uint8_t rx_byte = 0U;
+static char tx_termite[64];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -62,7 +54,6 @@ static void MX_USART2_UART_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-// 1. USART1 Hata Kurtarma Rutini (Overrun / Parazit Koruması)
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == USART1)
@@ -71,47 +62,17 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     __HAL_UART_CLEAR_NEFLAG(huart);
     __HAL_UART_CLEAR_FEFLAG(huart);
     __HAL_UART_CLEAR_PEFLAG(huart);
-    rx_index = 0;
-    HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
+    ServoProto_ResetIsr();
+    (void)HAL_UART_Receive_IT(&huart1, &rx_byte, 1U);
   }
 }
 
-// 2. USART1 Rx Callback - Master'dan Gelen Veriyi Ayrıştırma
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == USART1)
   {
-    if (rx_byte == '\n' || rx_byte == '\r')
-    {
-      if (rx_index > 0)
-      {
-        rx_buffer[rx_index] = '\0';
-
-        int parsed_val = 0;
-        if (sscanf(rx_buffer, "PWM:%d", &parsed_val) == 1 || sscanf(rx_buffer, "%d", &parsed_val) == 1)
-        {
-          if (parsed_val >= SERVO_MIN_PULSE && parsed_val <= SERVO_MAX_PULSE)
-          {
-            target_pulse = (uint16_t)parsed_val;
-            new_data_flag = 1;
-          }
-        }
-        rx_index = 0;
-      }
-    }
-    else
-    {
-      if (rx_index < sizeof(rx_buffer) - 1)
-      {
-        rx_buffer[rx_index++] = (char)rx_byte;
-      }
-      else
-      {
-        rx_index = 0;
-      }
-    }
-
-    HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
+    ServoProto_OnRxByteIsr(rx_byte);
+    (void)HAL_UART_Receive_IT(&huart1, &rx_byte, 1U);
   }
 }
 /* USER CODE END 0 */
@@ -122,53 +83,77 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
   */
 int main(void)
 {
-  /* MCU Configuration--------------------------------------------------------*/
+  /* USER CODE BEGIN 1 */
+
+  /* USER CODE END 1 */
+
   HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
   SystemClock_Config();
 
-  /* Initialize all configured peripherals */
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
   MX_GPIO_Init();
   MX_TIM3_Init();
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
 
   /* USER CODE BEGIN 2 */
-  // PWM Çıkışını Başlat (PA6)
-  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, target_pulse);
+  uint16_t current_pulse_us = 1500U;
+  uint32_t led_on_ms = 0U;
+  uint8_t led_active = 0U;
 
-  // Master'ı Dinlemek İçin USART1 Kesmesini Başlat
-  HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
+  if (HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, current_pulse_us);
 
-  // Termite Açılış Bildirimi
+  if (HAL_UART_Receive_IT(&huart1, &rx_byte, 1U) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
   const char start_msg[] = "Telemetri Aktif. Aci degeri bekleniyor...\r\n";
-  HAL_UART_Transmit(&huart2, (uint8_t *)start_msg, strlen(start_msg), 100);
+  (void)HAL_UART_Transmit(&huart2, (uint8_t *)start_msg, (uint16_t)strlen(start_msg), 100U);
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    if (new_data_flag == 1)
+    uint16_t pulse_us = 0U;
+    if (ServoProto_TryParsePulse(&pulse_us))
     {
-      new_data_flag = 0;
+      current_pulse_us = pulse_us;
+      __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, current_pulse_us);
 
-      // LD2 Gösterge LED'ini Yak
+      uint16_t servo_angle = (uint16_t)(((uint32_t)(current_pulse_us - SERVO_MIN_PULSE_US) * 180UL) /
+                                        (uint32_t)(SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US));
+
+      int len = snprintf(tx_termite, sizeof(tx_termite),
+                         "Aci: %3u deg | Pulse: %4u us\r\n",
+                         (unsigned)servo_angle, (unsigned)current_pulse_us);
+      if ((len > 0) && ((size_t)len < sizeof(tx_termite)))
+      {
+        (void)HAL_UART_Transmit(&huart2, (uint8_t *)tx_termite, (uint16_t)len, 50U);
+      }
+
       HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+      led_on_ms = HAL_GetTick();
+      led_active = 1U;
+    }
 
-      // Servoya Yeni PWM Darbesini Uygula
-      __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, target_pulse);
-
-      // Pulse Süresini Açıya Çevir (500-2500 us -> 0-180 derece)
-      servo_angle = (uint16_t)(((target_pulse - SERVO_MIN_PULSE) * 180UL) / (SERVO_MAX_PULSE - SERVO_MIN_PULSE));
-
-      // USART2 Üzerinden Termite (COM20) Ekranına Gönder
-      int len = snprintf(tx_termite, sizeof(tx_termite), "Aci: %3u deg | Pulse: %4u us\r\n", servo_angle, target_pulse);
-      HAL_UART_Transmit(&huart2, (uint8_t *)tx_termite, len, 50);
-
-      // LED Görsel Senkronu İçin Kısa Gecikme
-      HAL_Delay(15);
+    if ((led_active != 0U) && ((HAL_GetTick() - led_on_ms) >= LED_PULSE_MS))
+    {
       HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+      led_active = 0U;
     }
     /* USER CODE END WHILE */
 
@@ -195,8 +180,8 @@ void SystemClock_Config(void)
     Error_Handler();
   }
 
-  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
-                              |RCC_CLOCKTYPE_PCLK1;
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
+                              | RCC_CLOCKTYPE_PCLK1;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI48;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
@@ -221,6 +206,13 @@ static void MX_TIM3_Init(void)
   TIM_MasterConfigTypeDef sMasterConfig = {0};
   TIM_OC_InitTypeDef sConfigOC = {0};
 
+  /* USER CODE BEGIN TIM3_Init 0 */
+
+  /* USER CODE END TIM3_Init 0 */
+
+  /* USER CODE BEGIN TIM3_Init 1 */
+
+  /* USER CODE END TIM3_Init 1 */
   htim3.Instance = TIM3;
   htim3.Init.Prescaler = 47;
   htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
@@ -245,6 +237,9 @@ static void MX_TIM3_Init(void)
   {
     Error_Handler();
   }
+  /* USER CODE BEGIN TIM3_Init 2 */
+
+  /* USER CODE END TIM3_Init 2 */
   HAL_TIM_MspPostInit(&htim3);
 }
 
@@ -253,6 +248,13 @@ static void MX_TIM3_Init(void)
   */
 static void MX_USART1_UART_Init(void)
 {
+  /* USER CODE BEGIN USART1_Init 0 */
+
+  /* USER CODE END USART1_Init 0 */
+
+  /* USER CODE BEGIN USART1_Init 1 */
+
+  /* USER CODE END USART1_Init 1 */
   huart1.Instance = USART1;
   huart1.Init.BaudRate = 115200;
   huart1.Init.WordLength = UART_WORDLENGTH_8B;
@@ -267,6 +269,9 @@ static void MX_USART1_UART_Init(void)
   {
     Error_Handler();
   }
+  /* USER CODE BEGIN USART1_Init 2 */
+
+  /* USER CODE END USART1_Init 2 */
 }
 
 /**
@@ -274,6 +279,13 @@ static void MX_USART1_UART_Init(void)
   */
 static void MX_USART2_UART_Init(void)
 {
+  /* USER CODE BEGIN USART2_Init 0 */
+
+  /* USER CODE END USART2_Init 0 */
+
+  /* USER CODE BEGIN USART2_Init 1 */
+
+  /* USER CODE END USART2_Init 1 */
   huart2.Instance = USART2;
   huart2.Init.BaudRate = 115200;
   huart2.Init.WordLength = UART_WORDLENGTH_8B;
@@ -288,6 +300,9 @@ static void MX_USART2_UART_Init(void)
   {
     Error_Handler();
   }
+  /* USER CODE BEGIN USART2_Init 2 */
+
+  /* USER CODE END USART2_Init 2 */
 }
 
 /**
@@ -296,6 +311,9 @@ static void MX_USART2_UART_Init(void)
 static void MX_GPIO_Init(void)
 {
   GPIO_InitTypeDef GPIO_InitStruct = {0};
+  /* USER CODE BEGIN MX_GPIO_Init_1 */
+
+  /* USER CODE END MX_GPIO_Init_1 */
 
   __HAL_RCC_GPIOF_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
@@ -307,12 +325,22 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(LD2_GPIO_Port, &GPIO_InitStruct);
+
+  /* USER CODE BEGIN MX_GPIO_Init_2 */
+
+  /* USER CODE END MX_GPIO_Init_2 */
 }
 
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
 void Error_Handler(void)
 {
+  /* USER CODE BEGIN Error_Handler_Debug */
   __disable_irq();
   while (1)
   {
   }
+  /* USER CODE END Error_Handler_Debug */
 }
